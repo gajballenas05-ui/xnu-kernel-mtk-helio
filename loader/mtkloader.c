@@ -88,6 +88,10 @@ static const uint8_t core_order[HAKIOS_LOADER_CORE_ORDER_COUNT] = HAKIOS_LOADER_
 #ifndef TOUCH_PROBE
 #define TOUCH_PROBE         0
 #endif
+/* 1: look at the Novatek NT36528A touch screen on SPI0 and report, then go back to Android (no XNU). */
+#ifndef NVT_TOUCH_PROBE
+#define NVT_TOUCH_PROBE     0
+#endif
 /* 1: wake the GPU and ask it what it is, if Android asked for it (tools/gpu-probe.sh); then Android. */
 #ifndef GPU_PROBE
 #define GPU_PROBE           0
@@ -151,6 +155,7 @@ static const uint8_t core_order[HAKIOS_LOADER_CORE_ORDER_COUNT] = HAKIOS_LOADER_
 #define MARKER_PA           HAKIOS_LOADER_MARKER
 #define MARK_RUNNING        0x4e52584eu /* "NXRN" */
 #define MARK_DONE           0x4e44584eu /* "NXDN" */
+#define MARK_TEST           0x4e545354u /* "NTST": a probe that starts no kernel is running */
 
 #define MH_MAGIC_64         0xfeedfacfu
 #define LC_SEGMENT_64       0x19
@@ -2584,7 +2589,7 @@ static void msdc1_probe(void)
 static void msdc_self_test(void)
 {
 	static uint8_t buf[4096] __attribute__((aligned(16)));
-	const uint64_t boot_a_lba = 0xf5000; /* from LK's partition table */
+	const uint64_t boot_a_lba = HAKIOS_LOADER_BOOT_A_LBA; /* the board file's, from Android's GPT */
 	int ok;
 
 	/* a hang in here must not keep the phone: the watchdog brings Android back */
@@ -3058,6 +3063,19 @@ static void touch_hand_back(void)
 }
 #endif /* TOUCH_PROBE */
 
+/* Diagnostic-only Novatek probe: built with -DNVT_TOUCH_DIAG=1 and run only on a
+ * pmsg request. It never writes firmware or GPIO92, and always chains Android. */
+#if NVT_TOUCH_DIAG
+#include "nvt_touchfw.h"        /* generated from loader/nvt_touchfw.bin by build.sh */
+#include "nvt_probe_diag.h"
+static const char nvt_diag_flag[] = "HAKIOS:NVT-DIAG";
+#endif /* NVT_TOUCH_DIAG */
+
+
+#if NVT_TOUCH_PROBE
+#include "nvt_probe.h"
+#endif /* NVT_TOUCH_PROBE */
+
 /* ---- choosing what to boot ---- */
 
 /*
@@ -3486,6 +3504,11 @@ void mtkloader_main(uint64_t dtb)
 		dbg_delay_ms(5000);
 		chain_android();
 	}
+	if (mark == MARK_TEST) {
+		/* the watchdog cut the last probe short: its log is still in the console zone,
+		 * leave it as it is and go back to Android instead of running the probe again */
+		chain_android();
+	}
 
 	plog_reset();
 #if TOUCH_PROBE
@@ -3495,6 +3518,25 @@ void mtkloader_main(uint64_t dtb)
 	out("== mtkloader: touch screen probe ==\n");
 	touch_probe();
 	dbg_delay_ms(4000);
+	chain_android();
+#endif
+#if NVT_TOUCH_PROBE
+	fb_rect(0, 0, PANEL_W, PANEL_H, 0xff000000u);
+	fbc.x = 0;
+	fbc.y = fbc.top = 0;
+	out("== mtkloader: Novatek touch screen probe ==\n");
+	nvt_touch_probe();
+	dbg_delay_ms(4000);
+	chain_android();
+#endif
+#if NVT_TOUCH_DIAG
+	if (pmsg_take(nvt_diag_flag, sizeof(nvt_diag_flag) - 1)) {
+		fb_rect(0, 0, PANEL_W, PANEL_H, 0xff000000u);
+		fbc.x = 0;
+		fbc.y = fbc.top = 0;
+		out("== mtkloader: Novatek diagnostic probe ==\n");
+		nvt_touch_diag();
+	}
 	chain_android();
 #endif
 #if GPU_PROBE
@@ -3520,6 +3562,7 @@ void mtkloader_main(uint64_t dtb)
 	chain_android();
 #endif
 #if MSDC_TEST
+	marker_set(MARK_TEST);
 	fb_rect(0, 0, PANEL_W, PANEL_H, 0xff000000u);
 	fbc.x = 0;
 	fbc.y = fbc.top = 0;
