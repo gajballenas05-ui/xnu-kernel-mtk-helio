@@ -208,18 +208,20 @@ connsys_xo_wcn_on(void)
 	bool known;
 
 	(void)PE_parse_boot_argn("connsys_xo", &wanted, sizeof(wanted));
+	uint32_t expected = 0x4e1du;
+	(void)PE_parse_boot_argn("connsys_cw00", &expected, sizeof(expected));
 	if (!connsys_pmic_read(0x788, &cw00) || !connsys_pmic_read(0x78e, &cw01)) {
 		hakios_host_keep_add("connsys: step 3: XO_WCN: DCXO_CW00/CW01 not read (the wrapper did not answer)");
 		return;
 	}
-	known = (cw00 & ~0x20u) == (0x4e1du & ~0x20u);
+	known = (cw00 & ~0x20u) == (expected & ~0x20u);
 	if (wanted != 0 && known && (cw00 & 0x20u) == 0) {
 		(void)connsys_pmic_update(0x788, 0x20u, 0x20u);
 		delay_for_interval(2, NSEC_PER_MSEC);
 	}
 	(void)connsys_pmic_read(0x788, &after);
 	hakios_host_keep_add("connsys: step 3: XO_WCN: DCXO_CW00 %#x CW01 %#x (%s) -> CW00 %#x, XO_EXTBUF2_EN_M %u%s", cw00, cw01,
-	    known ? "Android's boot value" : "NOT Android's 0x4e1d: not written", after, (after >> 5) & 1,
+	    known ? "Android's boot value" : "NOT the expected value: not written", after, (after >> 5) & 1,
 	    wanted == 0 ? " (connsys_xo=0)" : "");
 }
 
