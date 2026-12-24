@@ -43,6 +43,7 @@ void hakios_virtio_input_init(void);   /* boot-arg virtio_input=1: QEMU's virtio
 void mtk_tcm_init(void);            /* boot-arg touchscreen=2: the first phone's OmniVision TD4160 */
 void mtk_mali_init(void);            /* boot-arg mali=1: the first phone's Mali-G52 brought up */
 void mtk_keys_init(void);         /* boot-arg buttons=2: the first phone's power and volume keys */
+void mtk_nvt_init(void);             /* boot-arg nvt=1: dew's Novatek touch screen */
 /*
  * How the battery is, as a board's gauge driver reads it (bsd/dev/mtk_battery.c, with mtkbatt=1):
  * handed to bsd/dev/hakios_battery.c, which keeps it for the sysctls kern.hakios.battery_* and

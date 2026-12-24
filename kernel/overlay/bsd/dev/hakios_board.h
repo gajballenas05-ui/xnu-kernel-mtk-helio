@@ -62,7 +62,7 @@ struct hakios_board {
 	struct {
 		uint64_t topckgen, infracfg_ao, gpio, spm, toprgu, apmixed, pwrap, keypad;
 		uint64_t scp_sram, scp_cfg, scp_clkctrl;
-		uint64_t ap_dma_btif_tx, i2c2, btif, i2c4, spi2, msdc0, msdc1, mipi_rx;
+		uint64_t ap_dma_btif_tx, i2c2, btif, i2c4, spi0, spi2, msdc0, msdc1, mipi_rx;
 		uint64_t mfgcfg, mali;
 		uint64_t mmsys, disp_mutex0, smi_common, disp_ovl0;
 		uint64_t conn, conn_mcu, conn_hif_on, conn_top_misc_off, conn_wbg, conn_misc_on;

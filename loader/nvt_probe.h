@@ -214,7 +214,7 @@ static int nvt_bring_up(void)
 	return 1;
 }
 
-static void nvt_touch_probe(void)
+__attribute__((unused)) static void nvt_touch_probe(void)
 {
 	static const uint32_t gates[4] = { 0x8c, 0xa8, 0xc4, 0x84 };
 	uint8_t rep[65], prev[65];
@@ -274,6 +274,20 @@ static void nvt_touch_probe(void)
 	out("probe 6 done: report changes "); nvt_dec(changes);
 	out(", GPIO1 changes seen "); nvt_dec(edges);
 	out(", unfinished transfers "); nvt_dec(nvt_fail); out("\n");
+}
+
+/* What the normal XNU boot needs: clocks, then the firmware. */
+static void nvt_load(void)
+{
+	static const uint32_t gates[4] = { 0x8c, 0xa8, 0xc4, 0x84 };
+
+	for (int i = 0; i < 4; i++) {
+		wr32(HAKIOS_SOC_INFRACFG_AO + gates[i], 0xffffffffu);
+	}
+	wr32(HAKIOS_SOC_TOPCKGEN + 0x68, (3u << 24) | (1u << 31));
+	if (!nvt_bring_up()) {
+		out("touch: firmware not running\n");
+	}
 }
 
 #endif /* NVT_PROBE_H */

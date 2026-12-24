@@ -8,7 +8,7 @@
 | `msdc-test.sh`, `touch-probe.sh`, `gpu-probe.sh`, `cam-probe.sh` | The loader's probes, each a flash, one boot and a report (docs/porting.md) |
 | `fbshot.py`, `fbjpg.py`, `fbrecv.py`, `recording.py`, `sound.py`, `frames.py`, `latency.py` | What a run left in its log or in memory, made into a picture, a video, a sound file, numbers |
 | `fdtfind.py`, `gpt-carve.py`, `userdata-carve.py`, `android/` | Reading a phone: its device tree, its partition table (new tables are written to files only), small tools run under Android |
-| `mktouchfw.py`, `mkfont8x16.swift`, `camtable.py`, `camrx.py`, `camraw.py`, `camthumb.py` | The loader's and the camera's local inputs, made from your own phone's files |
+| `mktouchfw.py`, `mkfont8x16.swift`, `mkfont8x16.py`, `camtable.py`, `camrx.py`, `camraw.py`, `camthumb.py` | The loader's and the camera's local inputs, made from your own phone's files or a system font |
 | `get-zig.sh`, `mk-mesa.sh`, `mk-libdeflate.sh`, `mk-jb.sh`, `ldid-codesign.sh` | Fetching and building what `components.toml` pins |
 | `apfs/`, `dsc/`, `air/`, `mesa/` | The APFS image maker and its tests; a reader of the shared cache; the shader front end's checks; the patches and sources for Mesa |
 

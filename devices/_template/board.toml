@@ -30,6 +30,7 @@ features = []
 # panic_log_size = 0x80000
 # scratch = 0x50000000              # 2 MB of free DRAM for staging (touch firmware, the GPU probe)
 # test_buffer = 0xa0000000          # 4 MB of free DRAM for the eMMC read test
+# boot_a_lba = 0x134800             # the boot partition's first sector: /sys/block/mmcblk0/mmcblk0pN/start
 # core_order = [0, 7, 6, 1, 2, 3, 4, 5]     # the boot core, then the big cores, then the rest
 # system_partition = "xnusys"       # the GPT partition with the system image: yours to make and name
 # big_cores_clock = true            # raise the big cluster's PLL to the SoC file's [cpufreq] big_mhz; leave out

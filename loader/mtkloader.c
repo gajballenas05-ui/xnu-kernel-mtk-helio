@@ -3115,6 +3115,9 @@ static int pmsg_take(const char *flag, uint32_t n)
 	return found;
 }
 
+#if NVT_TOUCH
+#include "nvt_probe.h"
+#endif
 static int xnu_requested(void)
 {
 	return pmsg_take(boot_xnu_flag, sizeof(boot_xnu_flag) - 1);
@@ -3127,6 +3130,11 @@ static int boot_choice(void)
 
 	fbc.base = 0;
 	dbg_puts(xnu ? "boot: Darwin / XNU (requested)\n" : "boot: Android\n");
+#if NVT_TOUCH
+	if (xnu) {
+		nvt_load();
+	}
+#endif
 	fbc.base = screen;
 	fb_rect(0, 600, PANEL_W, 160, 0xff000000u);
 	fbc.scale = 3;

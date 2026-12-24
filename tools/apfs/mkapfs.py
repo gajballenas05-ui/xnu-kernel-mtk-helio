@@ -732,7 +732,7 @@ class Container:
             struct.pack_into('<QQ', sb, 0xe0, alloc, 0)
             sb[0xf0:0x100] = self.uuid('volume %d' % v.index)
             struct.pack_into('<QQ', sb, 0x100, v.when, 1)          # last modified; unencrypted
-            fmt = b'mkapfs.py (xnu-kernel-mtk-helio)'
+            fmt = b'mkapfs.py (xnu-kernel-mtk)'
             sb[0x110:0x110 + len(fmt)] = fmt
             struct.pack_into('<QQ', sb, 0x130, v.when, XID)
             nm = v.name.encode()[:255]

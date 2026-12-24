@@ -145,7 +145,7 @@ from elsewhere. Everything that is fetched is pinned, listed in one place: `comp
 | The SDK | Apple's. | `iPhoneOS16.5.sdk` of github.com/theos/sdks, into `$THEOS/sdks`. |
 | The phone's firmware (touch, CONNSYS, sensor hub) and camera tables | The vendor's; taken from the same phone it runs on. | `adb pull` from its Android; the package's journal says which files. |
 | The rooted boot image | Your phone's own. | `backup/boot_a_magisk.img`. |
-| The loader's font | A rendering of a system font. | `loader/build.sh` makes it on macOS; elsewhere the loader's text on the panel is blank. |
+| The loader's font | A rendering of a system font. | `loader/build.sh` makes it in `build/loader/` from Menlo on macOS (CoreText) or with `tools/mkfont8x16.py` (cairo + a system monospace face) on Linux. |
 
 ## Not carried over from the working tree
 

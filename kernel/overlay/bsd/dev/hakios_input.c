@@ -218,6 +218,7 @@ hakios_input_init(void)
 	hakios_virtio_input_init();
 	mtk_tcm_init();
 	mtk_keys_init();
+	mtk_nvt_init();
 	hakios_net_init();
 	mtk_mali_init();
 	mtk_connsys_init();
@@ -241,3 +242,5 @@ mtk_pwrap_unlock(void)
 {
 	lck_mtx_unlock(&mtk_pwrap_mtx);
 }
+
+#include "mtk_nvt.h"

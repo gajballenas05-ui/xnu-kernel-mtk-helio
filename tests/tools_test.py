@@ -5,6 +5,7 @@ They run against the stand-in phone of tests/devices and the made-up chip of tes
 are no real phone's, so a test cannot pass by a value being hard-wired somewhere.
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -98,6 +99,7 @@ class Boards(unittest.TestCase):
         self.assertNotIn('.connsys', table)
         self.assertNotIn('x6826b', table)
         for line in ('#define HAKIOS_BOARD_NAME               "phone-a"', 'HAKIOS_LOADER_KERNEL_LOAD           0x41080000ULL',
+                     'HAKIOS_LOADER_BOOT_A_LBA            0x00002200ULL',
                      'HAKIOS_LOADER_CORE_ORDER            { 0, 6, 7, 1, 2, 3, 4, 5 }', 'HAKIOS_HAS_TOUCH_TD4160             1',
                      'HAKIOS_HAS_CONNSYS_MT6631           0', 'HAKIOS_RAMOOPS_PMSG_SIZE            0x10000u',
                      'HAKIOS_DISPLAY_FB_PITCH             4352u', 'HAKIOS_SOC_FIRST_BIG_CORE           6'):
@@ -204,6 +206,23 @@ class DeviceTree(unittest.TestCase):
         import devicetree
         with self.assertRaises(ValueError):
             devicetree.from_dtb(b'\0' * 64)
+
+
+class Font(unittest.TestCase):
+    def test_linux_generator_makes_a_real_font(self):
+        try:
+            import cairo  # noqa: F401
+        except ImportError:
+            self.skipTest('pycairo is not installed')
+        done = subprocess.run([sys.executable, str(ROOT / 'tools/mkfont8x16.py')], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('static const unsigned char font8x16[95][16] = {', done.stdout)
+        glyphs = [[int(x, 16) for x in match.split(',')]
+                  for match in re.findall(r'\{ ((?:0x[0-9a-f]{2},?){16}) \}', done.stdout)]
+        self.assertEqual(len(glyphs), 95)
+        self.assertEqual(glyphs[0], [0] * 16)                  # space has no ink
+        self.assertTrue(any(glyphs[ord('A') - 0x20]))          # letters do
+        self.assertGreaterEqual(sum(any(glyph) for glyph in glyphs), 90)
 
 
 if __name__ == '__main__':

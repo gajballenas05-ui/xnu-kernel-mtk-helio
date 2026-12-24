@@ -123,7 +123,7 @@ void fbdiag_fault(uint64_t vec, uint64_t esr, uint64_t elr, uint64_t far)
  * its log at, tries clearing OVL0 layer 0's per-pixel alpha, arms the TOPRGU watchdog and
  * waits for it. Phase 2 (marker set, after the watchdog reset): checks the patterns, i.e.
  * whether DRAM survives the reset that will end XNU runs, and then starts Android.
- * The marker is the header word of ramoops' ftrace zone: Android's ramoops rewrites it.
+ * The marker is the header word of ramoops' pmsg zone: Android's ramoops rewrites it.
  */
 #define MARKER_PA     HAKIOS_FBDIAG_MARKER       /* the board file's [fbdiag] */
 #define MARKER_PHASE2 0x32474946u /* "FIG2" */

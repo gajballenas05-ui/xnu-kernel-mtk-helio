@@ -3,8 +3,8 @@
  *
  *  - plog_*: the ramoops console zone that Android's pstore keeps across a warm reset. What is
  *    written here shows up after the next Android boot as /sys/fs/pstore/console-ramoops-0.
- *    Zone layout from Android's ramoops: dump records first, then console, ftrace, pmsg (the
- *    board file's [ramoops]). Header: sig "DBGC", start (next write), size.
+ *    Zone layout from Android's ramoops (Linux 6.6): dump records first, then console, pmsg,
+ *    ftrace (the board file's [ramoops]). Header: sig "DBGC", start (next write), size.
  *  - fbcon_*: text on the panel. The panel is video mode: OVL0 layer 0
  *    scans LK's framebuffer continuously, so pixels written there appear on the next frame.
  *    OVL0 has per-pixel alpha enabled (LK sets aen=1), so every pixel needs alpha 0xff.

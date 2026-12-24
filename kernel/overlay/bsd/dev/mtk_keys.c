@@ -181,7 +181,7 @@ cluster_raise(vm_offset_t apmixed, const char *name, uint32_t con1_at, uint32_t 
 		return true;
 	}
 	/* what the boot loader leaves: 1175 MHz from a VCO of 2350 halved, 0.8 V */
-	if ((con1 >> 24 & 7) != 1 || pll_mhz(con1) < 1150 || pll_mhz(con1) > 1200 || vproc < 44 || vproc > 52) {
+	if ((con1 >> 24 & 7) != 1 || pll_mhz(con1) < 1050 || pll_mhz(con1) > 1200 || vproc < 44 || vproc > 52) {
 		hakios_keep("cpufreq: %s is not as the boot loader leaves it; left as it is", name);
 		return false;
 	}
@@ -306,11 +306,14 @@ cpufreq_set(uint32_t how)
 {
 	vm_offset_t apmixed = ml_io_map(APMIXED_PHYS, 0x1000);
 
+	/* dew leaves the A75s at 1087 MHz, the first phone at 1175 */
+	bool dew = pll_mhz(rd(apmixed, ARMPLL_L_CON1)) < 1150;
+
 	/* the A75s first: the window server and SpringBoard run there (core_order) */
 	if (cluster_raise(apmixed, "A75s", ARMPLL_L_CON1, MT6358_VPROC11_ELR0, MT6358_VPROC11_DBG0, MT6358_VSRAM_CON0,
-	    MT6358_VSRAM11_DBG0, MT6358_VSRAM11_TRACK, 2000, 0, how >= 2 ? 94 + 2 : 0)) {
+	    MT6358_VSRAM11_DBG0, MT6358_VSRAM11_TRACK, 2000, 0, how >= 2 ? (dew ? 73 + 2 : 94 + 2) : 0)) {
 		(void)cluster_raise(apmixed, "A55s", ARMPLL_LL_CON1, MT6358_VPROC12_ELR0, MT6358_VPROC12_DBG0,
-		    MT6358_VSRAM_CON1, MT6358_VSRAM12_DBG0, MT6358_VSRAM12_TRACK, 1700, 1, how >= 3 ? 74 + 2 : 0);
+		    MT6358_VSRAM_CON1, MT6358_VSRAM12_DBG0, MT6358_VSRAM12_TRACK, 1700, 1, how >= 3 ? (dew ? 61 + 2 : 74 + 2) : 0);
 	}
 }
 

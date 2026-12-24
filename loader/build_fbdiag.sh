@@ -10,7 +10,9 @@ OUT=$ROOT/build/loader
 BOARD=${HAKIOS_BOARD:-$("$ROOT/tools/boards.py" which)}
 PLATFORM=$ROOT/build/boards/$BOARD
 if [ -x "$ROOT/build/zig/zig" ]; then LLD=("$ROOT/build/zig/zig" ld.lld); else LLD=(ld.lld); fi
-CFLAGS=(--target=aarch64-linux-gnu -ffreestanding -nostdlib -fno-builtin -mgeneral-regs-only -mstrict-align -O2 -Wall -Wextra
+# -fno-stack-protector: clang 23 enables it by default; the freestanding fbdiag has no
+# __stack_chk_guard/__stack_chk_fail to link against (same fix as loader/build.sh).
+CFLAGS=(--target=aarch64-linux-gnu -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mgeneral-regs-only -mstrict-align -O2 -Wall -Wextra
 	-I"$PLATFORM" -I"$OUT")
 LOAD=$(sed -n 's/^#define HAKIOS_LOADER_KERNEL_LOAD *\(0x[0-9a-f]*\)ULL$/\1/p' "$PLATFORM/hakios_platform.h")
 clang "${CFLAGS[@]}" -c "$HERE/fbdiag_start.S" -o "$OUT/fbdiag_start.o"

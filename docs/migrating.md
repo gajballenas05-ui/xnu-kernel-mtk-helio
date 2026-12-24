@@ -17,7 +17,7 @@ is rebased onto it, work is carried over.
 | `xnu-deps/` | `kernel/deps/` |
 | `xnu/README.md` | `kernel/README.md` |
 | `mtkloader/` | `loader/`; its output in `build/loader/` |
-| `mtkloader/touchfw.h`, `mtkloader/font8x16.h` | Not in the repository. `loader/build.sh` makes them in `build/loader/` from your phone's firmware file (`fw-touch/hdl_firmware.img`) and, on macOS, from a system font |
+| `mtkloader/touchfw.h`, `mtkloader/font8x16.h` | Not in the repository. `loader/build.sh` makes them in `build/loader/` from your phone's firmware file (`fw-touch/hdl_firmware.img`) and, from a system font, with CoreText on macOS or `tools/mkfont8x16.py` (cairo) on Linux |
 | `mtkloader/camjn1.h`, `camrx.h` | `build/loader/camjn1.h`, `camrx.h` (`tools/camtable.py`, `tools/camrx.py`) |
 | `tools/chainboot.py`, `xnuloader/mkpayload.py`, `xnuloader/identity.h`, `mkidentity.py` | `loader/chainboot.py`, `loader/mkpayload.py`, `loader/identity.h`, `loader/mkidentity.py` |
 | `XL_RAMDISK=userland/root.apfs ./xl_x6826b build` | `tools/mkpayload.sh` (the payload is the kernel and the small root; the UEFI loader is no longer packed into it) |

@@ -163,6 +163,33 @@ btsk_sync_tx(__unused kern_nexus_provider_t nxprov, __unused kern_nexus_t nexus,
 	return 0;
 }
 
+/* length of the whole H4 packet at the head of the queue, 0 while it is incomplete; btsk_lock held */
+static unsigned
+btsk_packet_length(void)
+{
+#define Q(i) ((unsigned)btsk_rxq[(btsk_rxq_head + (i)) % BTSK_RXQ])
+	unsigned have = btsk_rxq_count, n;
+
+	if (have == 0) {
+		return 0;
+	}
+	if (Q(0) == 0x04 && have >= 3) {                /* event */
+		n = 3 + Q(2);
+	} else if (Q(0) == 0x02 && have >= 5) {         /* ACL */
+		n = 5 + (Q(3) | Q(4) << 8);
+	} else if (Q(0) == 0x03 && have >= 4) {         /* SCO */
+		n = 4 + Q(3);
+	} else if (Q(0) == 0x05 && have >= 5) {         /* ISO */
+		n = 5 + ((Q(3) | Q(4) << 8) & 0x3fff);
+	} else if (Q(0) < 0x02 || Q(0) > 0x05) {
+		return have;                            /* not H4: pass it on as it is */
+	} else {
+		return 0;
+	}
+	return n <= have ? n : 0;
+#undef Q
+}
+
 /* the controller's bytes to the user's ring, an H4 packet a slot */
 static errno_t
 btsk_sync_rx(__unused kern_nexus_provider_t nxprov, __unused kern_nexus_t nexus, kern_channel_ring_t ring, __unused uint32_t flags)
@@ -172,11 +199,11 @@ btsk_sync_rx(__unused kern_nexus_provider_t nxprov, __unused kern_nexus_t nexus,
 	(void)kern_channel_reclaim(ring);
 	slot = kern_channel_get_next_slot(ring, NULL, NULL);
 	lck_mtx_lock(&btsk_lock);
-	while (slot != NULL && btsk_rxq_count > 0 && btsk_rx_pp != NULL) {
+	while (slot != NULL && btsk_packet_length() > 0 && btsk_rx_pp != NULL) {
 		kern_packet_t ph = 0;
 		kern_buflet_t buf;
 		uint8_t *base;
-		unsigned room, n = btsk_rxq_count;
+		unsigned room, n = btsk_packet_length();
 
 		if (kern_pbufpool_alloc_nosleep(btsk_rx_pp, 1, &ph) != 0 || ph == 0) {
 			SAY("connsys: bt channel: no packet for an RX slot");
@@ -225,7 +252,10 @@ mtk_btsk_deliver(const uint8_t *bytes, unsigned length)
 		lck_mtx_unlock(&btsk_lock);
 		return;
 	}
-	for (unsigned i = 0; i < length && btsk_rxq_count < BTSK_RXQ; i++) {
+	if (length > BTSK_RXQ - btsk_rxq_count) {
+		length = 0;             /* full: drop it whole, never a part */
+	}
+	for (unsigned i = 0; i < length; i++) {
 		btsk_rxq[(btsk_rxq_head + btsk_rxq_count) % BTSK_RXQ] = bytes[i];
 		btsk_rxq_count++;
 	}

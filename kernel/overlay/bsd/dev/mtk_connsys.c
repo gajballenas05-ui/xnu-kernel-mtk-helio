@@ -1457,6 +1457,7 @@ bt_quirks(uint8_t *packet, unsigned length)
 			packet[7 + 25 + i] |= le_commands[i];
 		}
 		packet[7 + 24] |= 0x60;         /* octet 24 bits 5, 6: Read and Write LE Host Support (run 616: WriteLeHostSupported, status 628) */
+		packet[7 + 18] |= 0x0c;         /* Read and Write Default Erroneous Data Reporting */
 	}
 	return length;
 }
@@ -1817,6 +1818,92 @@ bt_ctl_deliver(const uint8_t *bytes, unsigned length)
 	}
 }
 
+/*
+ * A controller that refuses the legacy LE scan commands (Command Disallowed) for a host that knows only those:
+ * boot-arg connsys_bt_ext=1.
+ */
+static bool
+bt_ext_wanted(void)
+{
+	uint32_t on = 0;
+
+	(void)PE_parse_boot_argn("connsys_bt_ext", &on, sizeof(on));
+	return on != 0;
+}
+
+/* to the controller: LE Set Scan Parameters (0x200b) and Scan Enable (0x200c) as 0x2041 and 0x2042, on the 1M PHY */
+static unsigned
+bt_ext_out(uint8_t *p, unsigned n)
+{
+	if (!bt_ext_wanted() || n < 4 || p[0] != 0x01 || p[2] != 0x20) {
+		return n;
+	}
+	if (p[1] == 0x0b && n == 11) {
+		const uint8_t type = p[4], own = p[9], filter = p[10];
+		const uint8_t times[4] = { p[5], p[6], p[7], p[8] };
+
+		p[1] = 0x41;
+		p[3] = 8;
+		p[4] = own;
+		p[5] = filter;
+		p[6] = 0x01;
+		p[7] = type;
+		memcpy(p + 8, times, 4);
+		return 12;
+	}
+	if (p[1] == 0x0c && n == 6) {
+		p[1] = 0x42;
+		p[3] = 6;
+		memset(p + 6, 0, 4);            /* no duration, no period */
+		return 10;
+	}
+	return n;
+}
+
+/* from the controller: the answers under the host's opcodes, and extended reports as legacy ones; 0: nothing for the host */
+static unsigned
+bt_ext_in(uint8_t *p, unsigned length)
+{
+	uint8_t out[15 + 31];
+	unsigned type, data;
+
+	if (!bt_ext_wanted() || length < 7 || p[0] != 0x04) {
+		return length;
+	}
+	if (p[1] == 0x0e && p[5] == 0x20 && (p[4] == 0x41 || p[4] == 0x42)) {
+		p[4] = p[4] == 0x41 ? 0x0b : 0x0c;
+		return length;
+	}
+	if (p[1] != 0x3e || p[3] != 0x0d) {
+		return length;
+	}
+	if (length < 29 || p[4] == 0 || 29u + p[28] > length || p[28] > 31) {
+		return 0;                       /* too long for a legacy report */
+	}
+	switch (p[5] | (p[6] << 8)) {           /* the legacy PDU types only */
+	case 0x13: type = 0x00; break;
+	case 0x15: type = 0x01; break;
+	case 0x12: type = 0x02; break;
+	case 0x10: type = 0x03; break;
+	case 0x1a: case 0x1b: type = 0x04; break;
+	default: return 0;
+	}
+	data = p[28];
+	out[0] = 0x04;
+	out[1] = 0x3e;
+	out[2] = (uint8_t)(12 + data);
+	out[3] = 0x02;
+	out[4] = 1;                             /* the first report of the event */
+	out[5] = (uint8_t)type;
+	out[6] = p[7];
+	memcpy(out + 7, p + 8, 6);
+	out[13] = (uint8_t)data;
+	memcpy(out + 14, p + 29, data);
+	out[14 + data] = p[18];                 /* RSSI */
+	memcpy(p, out, 15 + data);
+	return 15 + data;
+}
+
 static uint8_t bt_frame[2048];
 
 /* what is written is sent a packet at a time; what comes is put in the ring. Never returns. */
@@ -1875,6 +1962,24 @@ bt_bridge(void)
 			if (n >= 5 && packet[0] == 1 && packet[1] == 0xe2 && packet[2] == 0xfc) {
 				bt_vsc_sub = packet[4];
 			}
+			/* LE Read Periodic Advertiser List Size: answered here, never sent (an extended-advertising command) */
+			if (n == 4 && memcmp(packet, "\x01\x4a\x20\x00", 4) == 0) {
+				/* periodic advertiser list size: status 0, sixteen */
+				static const uint8_t answer[8] = { 0x04, 0x0e, 0x05, 0x01, 0x4a, 0x20, 0x00, 0x10 };
+
+				bt_dump("in ", answer, sizeof(answer), &bt_said_packets_in);
+				lck_mtx_lock(&bt_lock);
+				for (unsigned i = 0; i < sizeof(answer) && bt_ring_count < BT_RING; i++) {
+					bt_ring[(bt_ring_head + bt_ring_count) % BT_RING] = answer[i];
+					bt_ring_count++;
+				}
+				wakeup(&bt_ring_count);
+				selwakeup(&bt_sel);
+				lck_mtx_unlock(&bt_lock);
+				bt_ctl_deliver(answer, sizeof(answer));
+				continue;
+			}
+			n = bt_ext_out(packet, n);
 			bt_dump("out", packet, n, &bt_said_packets_out);
 			connsys_btif_wake();
 			connsys_stp_send(packet, n);
@@ -1905,6 +2010,10 @@ bt_bridge(void)
 		heard[0] = 0;
 		length = connsys_stp_receive(bt_frame, sizeof(bt_frame), heard, sizeof(heard), 2);
 		if (length > 0) {
+			length = (int)bt_ext_in(bt_frame, (unsigned)length);
+			if (length == 0) {
+				continue;
+			}
 			length = (int)bt_quirks(bt_frame, (unsigned)length);
 			bt_dump("in ", bt_frame, (unsigned)length, &bt_said_packets_in);
 			lck_mtx_lock(&bt_lock);

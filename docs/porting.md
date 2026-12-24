@@ -88,6 +88,7 @@ any code is run.
 | A range of DRAM nothing else uses | `[loader] xnu_base`, `xnu_size` | `0xc0000000`, `0xfe000000` | `reserved-memory` and `/proc/iomem`: clear of LK, Android's Image and ramdisk, ATF, the TEE, the framebuffer, ramoops |
 | A place the marker survives a warm reset | `[loader] marker`, `panic_log` | `0x80000000`, `0x80100000` | fbdiag's phase 2 (below) says whether DRAM is kept |
 | Free DRAM for staging and tests | `[loader] chain_stub`, `scratch`, `test_buffer` | `0x4a000000`, `0x50000000`, `0xa0000000` | the same maps |
+| Where the boot partition starts | `[loader] boot_a_lba` | `0xf5000` | `/sys/block/mmcblk0/mmcblk0pN/start` for the block device `boot_a` links to |
 | LK's framebuffer, its pitch, the panel | `[display]` | `0x787b0000`, 2944 bytes (736 pixels: LK rounds 720 up to 32), 720 x 1640 | `reserved-memory`, then fbdiag, which reads the address the display engine scans |
 | The processors | `[loader] core_order` | `[0, 7, 6, 1, 2, 3, 4, 5]`: the boot core, the two big ones, the other small ones | `/proc/cpuinfo` (CPU part), the tree's `cpus` |
 | The name of the system partition | `[loader] system_partition` | `xnusys` | yours to choose |

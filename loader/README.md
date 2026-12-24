@@ -32,8 +32,9 @@ Three inputs are yours and are made in `build/loader/` when missing, never commi
 
 - `touchfw.h`, from your phone's touch firmware image (`fw-touch/hdl_firmware.img`, `TOUCH_FW=FILE`).
   Without it the loader carries none and says so at boot.
-- `font8x16.h`, the text on the panel: rendered from a system font on macOS; blank elsewhere (the log
-  in ramoops is whole either way).
+- `font8x16.h`, the text on the panel: rendered from a system font with CoreText on macOS, or
+  with pycairo and a system monospace face on Linux (`tools/mkfont8x16.py`); if neither can be
+  made the loader says so and its panel text is blank (the log in ramoops is whole either way).
 - `camjn1.h`, `camrx.h`, the camera's register tables from your own capture (`tools/camtable.py`,
   `tools/camrx.py`), only for the camera probe.
 

@@ -36,9 +36,19 @@ bluetooth)
 	SYSTEM=1 BT=1 WIFID=1 RC=rc.launchd.aks RC_JOBS=${RC_JOBS:-rc.jobs.bluetooth} EXTRA="$PWD/obj/aks_restore" \
 	MORE_JOBS="com.apple.tccd com.apple.bluetoothd com.apple.BlueTool com.apple.mobile.keybagd com.apple.securityd" \
 	LDID=$LDID ./build.sh ;;
-metal)
+metal|metalbt)
 	[ -f ../kernel/deps/build/mesa/out/libOSMesa.8.dylib ] || DRIVERS=softpipe,panfrost ../tools/mk-mesa.sh
-	GL=1 METAL=1 SYSTEM=1 WIFID=1 RC=rc.launchd.metal RC_JOBS=${RC_JOBS:-rc.jobs.metalcheck} LDID=$LDID ./build.sh
+	if [ "$mode" = metalbt ]; then
+	mkdir -p obj
+	xnu-clang -arch arm64 -isysroot "$THEOS/sdks/iPhoneOS16.5.sdk" -O1 -Wall -framework CoreFoundation -framework IOKit \
+		-o obj/aks_restore src/aks_restore.c
+	"$LDID" -Ssrc/aks_restore.entitlements obj/aks_restore
+	INJECT="/hakios/lib/libhakios.dylib backboardd containermanagerd containermanagerd_system com.apple.WebKit.GPU BlueTool Preferences bluetoothd
+/hakios/lib/libhakios-sb.dylib SpringBoard
+/hakios/lib/libhakios-media.dylib mediaserverd"
+	export INJECT MORE_JOBS="com.apple.tccd com.apple.bluetoothd com.apple.BlueTool com.apple.mobile.keybagd com.apple.securityd" BT=1 EXTRA="$PWD/obj/aks_restore" RC=rc.launchd.metalbt
+	fi
+	GL=1 METAL=1 SYSTEM=1 WIFID=1 RC=${RC:-rc.launchd.metal} RC_JOBS=${RC_JOBS:-rc.jobs.metalcheck} LDID=$LDID ./build.sh
 	# with the payload in the system partition (HAKIOS_PAYLOAD=flash) the image is used as it is: nothing is left out
 	if [ "${HAKIOS_PAYLOAD:-}" != flash ]; then
 	for b in hello_dyn cputop apfs_mmap_test battery_test camera_avtest camera_test cg_test child cow_test cpu_test font_test \
@@ -54,6 +64,6 @@ metal)
 	rm -f root.apfs
 	python3 ../tools/apfs/mkapfs.py -z --plain fw -o root.apfs hakios=root | tail -1
 	fi ;;
-*) echo "image.sh: wifi, bluetooth or metal" >&2; exit 1 ;;
+*) echo "image.sh: wifi, bluetooth, metal or metalbt" >&2; exit 1 ;;
 esac
 "$ROOT/tools/mkpayload.sh"

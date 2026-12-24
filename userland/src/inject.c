@@ -3060,6 +3060,242 @@ bluetool_serves(void)
 	dispatch_main();
 }
 
+/* Temporary: where Settings' main thread is when it stops answering. */
+static mach_port_t pref_main_thread;
+static volatile uint32_t pref_beat;
+
+/* The shared cache's local symbols are <redacted>: name an Objective-C method from the runtime instead. */
+static void
+pref_frame(unsigned i, uintptr_t address)
+{
+	Dl_info info;
+	const char *image, *symbol = "?", *best_class = "?", *best_method = "?";
+	uintptr_t best = 0;
+	unsigned count = 0;
+	const char **names;
+	char kind = '-';
+
+	if (!dladdr((void *)address, &info) || info.dli_fname == NULL) {
+		keep_line("pref hang #%u %#lx", i, (unsigned long)address);
+		return;
+	}
+	image = strrchr(info.dli_fname, '/');
+	image = image ? image + 1 : info.dli_fname;
+	if (info.dli_sname != NULL) {
+		symbol = info.dli_sname;
+	}
+	names = objc_copyClassNamesForImage(info.dli_fname, &count);
+	for (unsigned c = 0; c < count; c++) {
+		Class cls = objc_lookUpClass(names[c]);
+
+		for (int meta = 0; cls != NULL && meta < 2; meta++) {
+			unsigned n = 0;
+			Method *methods = class_copyMethodList(meta ? object_getClass((id)cls) : cls, &n);
+
+			for (unsigned m = 0; m < n; m++) {
+				uintptr_t start = (uintptr_t)method_getImplementation(methods[m]) & 0x0000000fffffffffULL;
+
+				if (start <= address && start > best) {
+					best = start;
+					best_class = names[c];
+					best_method = sel_getName(method_getName(methods[m]));
+					kind = meta ? '+' : '-';
+				}
+			}
+			free(methods);
+		}
+	}
+	free(names);
+	keep_line("pref hang #%u %s %#lx %s", i, image, (unsigned long)(address - slide), symbol);
+	if (best != 0 && address - best < 0x2000) {
+		keep_line("pref hang #%u   near %c[%s %s]+%#lx", i, kind, best_class, best_method, (unsigned long)(address - best));
+	}
+}
+
+static void *
+pref_watch(__unused void *argument)
+{
+	uint32_t seen = 0;
+	unsigned quiet = 0, told = 0;
+
+	pthread_setname_np("hakios pref watch");
+	while (told < 3) {
+		dispatch_async(dispatch_get_main_queue(), ^{
+			pref_beat++;
+		});
+		sleep(1);
+		if (pref_beat != seen) {
+			seen = pref_beat;
+			quiet = 0;
+			continue;
+		}
+		if (++quiet < 4) {
+			continue;
+		}
+		arm_thread_state64_t state;
+		mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
+		uintptr_t frames[32];
+		unsigned n = 0;
+
+		if (thread_suspend(pref_main_thread) != KERN_SUCCESS) {
+			break;
+		}
+		if (thread_get_state(pref_main_thread, ARM_THREAD_STATE64, (thread_state_t)&state, &count) == KERN_SUCCESS) {
+			uintptr_t fp = (uintptr_t)arm_thread_state64_get_fp(state);
+
+			frames[n++] = (uintptr_t)arm_thread_state64_get_pc(state) & 0x0000000fffffffffULL;
+			frames[n++] = (uintptr_t)arm_thread_state64_get_lr(state) & 0x0000000fffffffffULL;
+			while (n < 32 && fp != 0 && (fp & 7) == 0) {
+				uintptr_t next = ((uintptr_t *)fp)[0], ret = ((uintptr_t *)fp)[1];
+
+				if (ret == 0) {
+					break;
+				}
+				frames[n++] = ret & 0x0000000fffffffffULL;
+				if (next <= fp) {
+					break;
+				}
+				fp = next;
+			}
+		}
+		/* named only after the thread runs again: naming takes locks it may hold */
+		thread_resume(pref_main_thread);
+		keep_line("pref hang: the main thread has not answered for %u s", quiet);
+		for (unsigned i = 0; i < n; i++) {
+			pref_frame(i, frames[i]);
+		}
+		told++;
+		quiet = 0;
+		sleep(5);
+	}
+	return NULL;
+}
+
+static void
+pref_watch_start(void)
+{
+	pthread_t thread;
+
+	pref_main_thread = mach_thread_self();
+	if (pthread_create(&thread, NULL, pref_watch, NULL) == 0) {
+		pthread_detach(thread);
+	}
+}
+
+/*
+ * Settings -> Bluetooth asks +[NRPairedDeviceRegistry sharedInstance] for a paired Apple Watch, and that never
+ * returns here (the main thread waits in libdispatch until Settings is killed). Answer nil: no watch.
+ */
+static id
+no_paired_watch(__unused id self, __unused SEL selector)
+{
+	return nil;
+}
+
+static void
+skip_watch_registry(void)
+{
+	(void)dlopen("/System/Library/PrivateFrameworks/NanoRegistry.framework/NanoRegistry", RTLD_NOW);
+	Class registry = objc_lookUpClass("NRPairedDeviceRegistry");
+	Method shared = registry ? class_getClassMethod(registry, sel_registerName("sharedInstance")) : NULL;
+
+	if (shared != NULL) {
+		method_setImplementation(shared, (IMP)no_paired_watch);
+	}
+	keep_line("hakios: Preferences: paired watch registry %s", shared ? "skipped" : "NOT FOUND");
+}
+
+/* Temporary: where Settings faults. */
+static void
+pref_fault(int number, siginfo_t *info, void *context_in)
+{
+	ucontext_t *context = context_in;
+
+	keep_line("pref crash: signal %d at %p", number, info != NULL ? info->si_addr : NULL);
+	if (context != NULL && context->uc_mcontext != NULL) {
+		uintptr_t fp = (uintptr_t)context->uc_mcontext->__ss.__fp;
+
+		pref_frame(0, (uintptr_t)context->uc_mcontext->__ss.__pc & 0x0000000fffffffffULL);
+		pref_frame(1, (uintptr_t)context->uc_mcontext->__ss.__lr & 0x0000000fffffffffULL);
+		for (unsigned i = 2; i < 24 && fp != 0 && (fp & 7) == 0; i++) {
+			uintptr_t next = ((uintptr_t *)fp)[0], ret = ((uintptr_t *)fp)[1];
+
+			if (ret == 0) {
+				break;
+			}
+			pref_frame(i, ret & 0x0000000fffffffffULL);
+			fp = next > fp ? next : 0;
+		}
+	}
+	signal(number, SIG_DFL);
+	raise(number);
+}
+
+static void
+pref_faults_start(void)
+{
+	static const int numbers[5] = { SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGABRT };
+	struct sigaction action;
+
+	memset(&action, 0, sizeof(action));
+	action.sa_sigaction = pref_fault;
+	action.sa_flags = SA_SIGINFO | SA_RESETHAND;
+	for (unsigned i = 0; i < 5; i++) {
+		sigaction(numbers[i], &action, NULL);
+	}
+}
+
+static BOOL
+no_watch_remote_screen(__unused id self, __unused SEL selector)
+{
+	return NO;
+}
+
+static void
+skip_watch_remote_screen(void)
+{
+	(void)dlopen("/System/Library/PrivateFrameworks/AXWatchRemoteScreenServices.framework/AXWatchRemoteScreenServices", RTLD_NOW);
+	Class util = objc_lookUpClass("AXWatchRemoteScreenUtil");
+	Method supported = util ? class_getInstanceMethod(util, sel_registerName("isPairedGizmoSupported")) : NULL;
+
+	if (supported != NULL) {
+		method_setImplementation(supported, (IMP)no_watch_remote_screen);
+	}
+	keep_line("hakios: Preferences: watch remote screen check %s", supported ? "skipped" : "NOT FOUND");
+}
+
+static id (*original_ci_init)(id, SEL, CFDictionaryRef);
+static CFStringRef ci_software_key;
+
+static id
+software_ci_init(id self, SEL selector, CFDictionaryRef options)
+{
+	CFMutableDictionaryRef changed = options != NULL ? CFDictionaryCreateMutableCopy(NULL, 0, options) :
+	    CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+
+	CFDictionarySetValue(changed, ci_software_key, kCFBooleanTrue);
+	id context = original_ci_init(self, selector, changed);
+
+	CFRelease(changed);
+	return context;
+}
+
+static void
+use_software_core_image(void)
+{
+	void *image = dlopen("/System/Library/Frameworks/CoreImage.framework/CoreImage", RTLD_NOW);
+	CFStringRef *key = image != NULL ? dlsym(image, "kCIContextUseSoftwareRenderer") : NULL;
+	Class context = objc_lookUpClass("CIContext");
+	Method init = context ? class_getInstanceMethod(context, sel_registerName("initWithOptions:")) : NULL;
+
+	if (key != NULL && init != NULL) {
+		ci_software_key = *key;
+		original_ci_init = (id (*)(id, SEL, CFDictionaryRef))method_getImplementation(init);
+		method_setImplementation(init, (IMP)software_ci_init);
+	}
+	keep_line("hakios: Preferences: software CoreImage %s", original_ci_init ? "set" : "NOT set");
+}
+
 __attribute__((constructor))
 static void
 hakios_init(void)
@@ -3138,6 +3374,11 @@ hakios_init(void)
 		(void)sysctlbyname("kern.hakios.host_keep", NULL, NULL, line, strnlen(line, sizeof(line)));
 	} else if (strcmp(name, "Preferences") == 0) {
 		in_preferences = true;           /* Settings: its XPC to bluetoothd is said (Bluetooth pane, run 732) */
+		skip_watch_registry();
+		skip_watch_remote_screen();
+		use_software_core_image();
+		pref_watch_start();
+		pref_faults_start();
 	} else if (strcmp(name, "BlueTool") == 0) {
 		bluetool_serves();
 	} else if (strcmp(name, "com.apple.WebKit.GPU") == 0) {

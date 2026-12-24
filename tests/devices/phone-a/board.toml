@@ -14,6 +14,7 @@ panic_log = 0x81100000
 panic_log_size = 0x80000
 scratch = 0x51000000
 test_buffer = 0xa1000000
+boot_a_lba = 0x2200
 core_order = [0, 6, 7, 1, 2, 3, 4, 5]
 system_partition = "sysa"
 

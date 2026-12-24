@@ -333,6 +333,9 @@ if [ -d $SYSFILES/rootfs/usr/lib ]; then
 			-o obj/render-ca-wallpaper ../tools/render-ca-wallpaper.m &&
 			mkdir -p root/share && obj/render-ca-wallpaper "$WALLPAPER" root/share/wallpaper.jpg 375 812 0.4 | tail -1
 	fi
+	if [ ! -f root/share/wallpaper.jpg ] && [ -n "${WALLPAPER_JPG:-}" ]; then
+		mkdir -p root/share && cp "$WALLPAPER_JPG" root/share/wallpaper.jpg
+	fi
 	[ -f obj/libhakios-media.dylib ] && cp obj/libhakios-media.dylib root/lib/     # (as with cpu_test)
 	[ -f obj/libhakios-app.dylib ] && cp obj/libhakios-app.dylib root/lib/
 	[ -f obj/libhakios-tweaks.dylib ] && cp obj/libhakios-tweaks.dylib root/lib/
