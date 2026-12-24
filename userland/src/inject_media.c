@@ -556,6 +556,30 @@ camera_app_probe(void)
 	});
 }
 
+/*
+ * mediaserverd's main thread waits in NanoRegistry (under NanoPreferencesSync) for a paired Apple Watch
+ * and answers nobody meanwhile. Answer nil, as inject.c does for Settings.
+ */
+static id
+media_no_paired_watch(__unused id self, __unused SEL selector)
+{
+	return nil;
+}
+
+static void
+media_skip_watch_registry(void)
+{
+	(void)dlopen("/System/Library/PrivateFrameworks/NanoRegistry.framework/NanoRegistry", RTLD_NOW);
+	Class registry = objc_lookUpClass("NRPairedDeviceRegistry");
+	Method shared = registry ? class_getClassMethod(registry, sel_registerName("sharedInstance")) : NULL;
+	const char *line = shared ? "!media watch registry skipped" : "!media watch registry NOT FOUND";
+
+	if (shared) {
+		method_setImplementation(shared, (IMP)media_no_paired_watch);
+	}
+	sysctlbyname("kern.hakios.say", NULL, NULL, (void *)line, strlen(line));
+}
+
 __attribute__((constructor))
 static void
 hakios_media_init(void)
@@ -571,6 +595,7 @@ hakios_media_init(void)
 	if (name == NULL || strcmp(name, "mediaserverd") != 0) {
 		return;
 	}
+	media_skip_watch_registry();
 	slide = (uintptr_t)_dyld_get_shared_cache_range(&length) - CACHE_BASE;
 	torch = open("/dev/hakios-torch", O_WRONLY);
 	camera = access("/dev/hakios-camera", F_OK) == 0;

@@ -192,6 +192,102 @@ connsys_pmic_update(uint32_t reg, uint32_t mask, uint32_t value)
 }
 
 /*
+ * haptic=1: /dev/hakios-haptic. src/audio_plugin.c writes what the system plays on its actuator (16-bit
+ * mono at HAKIOS_AUDIO_RATE). The motor here is on or off: on while the signal is loud, off by a timer.
+ */
+#include <sys/conf.h>
+#include <sys/uio.h>
+#include <miscfs/devfs/devfs.h>
+#include <kern/locks.h>
+#include <kern/thread_call.h>
+#include <kern/clock.h>
+#include <sys/hakios_audio.h>
+
+#define HAPTIC_LOUD   3000      /* of 32768 */
+#define HAPTIC_MIN_MS 40        /* shorter than this is hardly felt */
+
+static LCK_GRP_DECLARE(haptic_grp, "hakios-haptic");
+static LCK_MTX_DECLARE(haptic_mtx, &haptic_grp);
+static thread_call_t haptic_off_call;
+static uint64_t haptic_until;
+static bool haptic_on;
+
+static void
+haptic_off(__unused thread_call_param_t a, __unused thread_call_param_t b)
+{
+	lck_mtx_lock(&haptic_mtx);
+	if (mach_absolute_time() < haptic_until || !connsys_pmic_write(0x1d08, 0)) {
+		/* more to play, or the wrapper did not answer: come back */
+		uint64_t at = haptic_until;
+		if (mach_absolute_time() >= at) {
+			clock_interval_to_deadline(10, NSEC_PER_MSEC, &at);
+		}
+		thread_call_enter_delayed(haptic_off_call, at);
+	} else {
+		haptic_on = false;
+	}
+	lck_mtx_unlock(&haptic_mtx);
+}
+
+static int
+haptic_open(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
+{
+	return 0;
+}
+
+static int
+haptic_write(__unused dev_t dev, struct uio *uio, __unused int flags)
+{
+	int16_t buf[128];
+	int peak = 0;
+	uint32_t frames = 0;
+
+	while (uio_resid(uio) >= 2) {
+		int n = uio_resid(uio) < (user_ssize_t)sizeof(buf) ? (int)uio_resid(uio) & ~1 : (int)sizeof(buf);
+		int error = uiomove((caddr_t)buf, n, uio);
+		if (error) {
+			return error;
+		}
+		for (int k = 0; k < n / 2; k++) {
+			int v = buf[k] < 0 ? -buf[k] : buf[k];
+			peak = v > peak ? v : peak;
+		}
+		frames += n / 2;
+	}
+	if (peak >= HAPTIC_LOUD) {
+		uint32_t ms = (uint32_t)((uint64_t)frames * 1000 / HAKIOS_AUDIO_RATE);
+		lck_mtx_lock(&haptic_mtx);
+		clock_interval_to_deadline(ms > HAPTIC_MIN_MS ? ms : HAPTIC_MIN_MS, NSEC_PER_MSEC, &haptic_until);
+		if (!haptic_on) {
+			haptic_on = connsys_pmic_update(0x1d08, 1, 1);
+		}
+		thread_call_enter_delayed(haptic_off_call, haptic_until);
+		lck_mtx_unlock(&haptic_mtx);
+	}
+	return 0;
+}
+
+static const struct cdevsw haptic_cdevsw = {
+	.d_open = haptic_open, .d_close = haptic_open, .d_read = eno_rdwrt, .d_write = haptic_write,
+	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
+	.d_mmap = eno_mmap, .d_strategy = eno_strat,
+};
+
+static void
+haptic_init(void)
+{
+	uint32_t want = 0;
+
+	if (haptic_off_call || !PE_parse_boot_argn("haptic", &want, sizeof(want)) || !want) {
+		return;
+	}
+	haptic_off_call = thread_call_allocate(haptic_off, NULL);
+	int major = haptic_off_call ? cdevsw_add(-1, &haptic_cdevsw) : -1;
+	bool made = major >= 0 && devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-haptic") != NULL;
+	hakios_host_keep_add("haptic: /dev/hakios-haptic %s", made ? "made" : "FAILED");
+}
+
+/*
  * XO_WCN, the PMIC's 26 MHz buffer for CONNSYS in co-clock mode (WMT_SOC.cfg co_clock_flag=1): Android's log at boot
  * has "PMIC_CLK_BUF?_STATUS=2 1 1 2 0 0 0" -- buffer 2, XO_WCN, under software control -- and "DCXO_CW00/01/02/11/
  * 14/16/23=0x4e1d 6d55 ...", and turns it on before CONNSYS's power-on ("co clock type(1),turn on clk buf",
@@ -244,6 +340,22 @@ connsys_supplies_on(void)
 	    connsys_pmic_update(0x1d88, 1, 1);                  /* LDO_VCN28_CON0: EN */
 
 	delay(1000);
+	/* vibtest=1: MT6358 LDO_VIBR_CON0 (0x1d08), bit 0 = enable. The voltage is left as Android set it. */
+	{
+		extern void IOSleep(unsigned milliseconds);
+		uint32_t vib = 0;
+		if (PE_parse_boot_argn("vibtest", &vib, sizeof(vib)) && vib) {
+			bool on = true, off = true;
+			for (int i = 0; i < 3; i++) {
+				on = connsys_pmic_update(0x1d08, 1, 1) && on;
+				IOSleep(250);
+				off = connsys_pmic_write(0x1d08, 0) && off;
+				IOSleep(400);
+			}
+			hakios_host_keep_add("vibtest: 3 pulses, on %s, off %s", on ? "written" : "FAILED", off ? "written" : "FAILED");
+		}
+	}
+	haptic_init();
 	hakios_host_keep_add("connsys: step 3: VCN18, VCN33 (3.3 V) and VCN28 turned on: %s", ok ? "written" : "THE WRAPPER DID NOT ANSWER");
 	connsys_power_report();
 	connsys_xo_wcn_on();

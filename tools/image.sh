@@ -46,7 +46,7 @@ metal|metalbt)
 	INJECT="/hakios/lib/libhakios.dylib backboardd containermanagerd containermanagerd_system com.apple.WebKit.GPU BlueTool Preferences bluetoothd
 /hakios/lib/libhakios-sb.dylib SpringBoard
 /hakios/lib/libhakios-media.dylib mediaserverd"
-	export INJECT MORE_JOBS="com.apple.tccd com.apple.bluetoothd com.apple.BlueTool com.apple.mobile.keybagd com.apple.securityd" BT=1 EXTRA="$PWD/obj/aks_restore" RC=rc.launchd.metalbt
+	export INJECT MORE_JOBS="com.apple.tccd com.apple.bluetoothd com.apple.BlueTool com.apple.mobile.keybagd com.apple.securityd com.apple.mediaserverd" BT=1 EXTRA="$PWD/obj/aks_restore" RC=rc.launchd.metalbt
 	fi
 	GL=1 METAL=1 SYSTEM=1 WIFID=1 RC=${RC:-rc.launchd.metal} RC_JOBS=${RC_JOBS:-rc.jobs.metalcheck} LDID=$LDID ./build.sh
 	# with the payload in the system partition (HAKIOS_PAYLOAD=flash) the image is used as it is: nothing is left out
