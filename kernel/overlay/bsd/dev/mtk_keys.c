@@ -37,6 +37,7 @@ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 
 #define MT6358_TOPSTATUS    0x28
 #define PWRKEY_DEB          (1u << 1)   /* clear while the power key is down */
+#define HOMEKEY_DEB         (1u << 3)   /* the same for the second PMIC key */
 
 static vm_offset_t kpd, pwrap;
 
@@ -332,7 +333,9 @@ static struct key keys[3] = {
 static void
 keys_thread(__unused void *parameter, __unused wait_result_t result)
 {
-	uint32_t log = 0, presses = 0;
+	uint32_t log = 0, presses = 0, volpmic = 0;
+
+	PE_parse_boot_argn("volpmic", &volpmic, sizeof(volpmic));
 
 	PE_parse_boot_argn("keylog", &log, sizeof(log));
 	kpd = ml_io_map(KPD_PHYS, 0x1000);
@@ -351,12 +354,12 @@ keys_thread(__unused void *parameter, __unused wait_result_t result)
 	}
 
 	for (unsigned tick = 1;; tick++) {
-		uint32_t mem = rd(kpd, KP_MEM1), top = PWRKEY_DEB;
+		uint32_t mem = rd(kpd, KP_MEM1), top = PWRKEY_DEB | HOMEKEY_DEB;
 		bool now[3];
 
 		(void)pmic_read(MT6358_TOPSTATUS, &top);
-		now[0] = !(mem & (1u << 0));
-		now[1] = !(mem & (1u << 1));
+		now[0] = volpmic ? !(top & HOMEKEY_DEB) : !(mem & (1u << 0));
+		now[1] = volpmic ? !(mem & (1u << 0)) : !(mem & (1u << 1));
 		now[2] = !(top & PWRKEY_DEB);
 
 		for (unsigned i = 0; i < 3; i++) {
