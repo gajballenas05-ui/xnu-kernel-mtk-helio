@@ -96,6 +96,23 @@ nvt_post(__unused void *ctx, int finger, enum nvt_phase phase, int x, int y)
 {
 	static const uint32_t type[] = { HAKIOS_TOUCH_DOWN, HAKIOS_TOUCH_MOVE, HAKIOS_TOUCH_UP };
 
+	static uint32_t touchlog = 2, moves[NVT_FINGERS];
+
+	if (touchlog == 2) {
+		uint32_t on = 0;
+
+		touchlog = PE_parse_boot_argn("touchlog", &on, sizeof(on)) && on;
+	}
+	if (touchlog && phase == NVT_MOVE) {
+		moves[finger]++;
+	} else if (touchlog) {
+		uint64_t ns;
+
+		absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+		printf("nvtlog: f%d %s %d,%d at %llu ms, %u moves\n", finger, phase == NVT_DOWN ? "down" : "up",
+		    x, y, ns / 1000000, phase == NVT_UP ? moves[finger] : 0);
+		moves[finger] = 0;
+	}
 	hakios_touch_post(type[phase], (uint32_t)finger,
 	    (uint32_t)x * 65535u / (NVT_WIDTH - 1), (uint32_t)y * 65535u / (NVT_HEIGHT - 1));
 }

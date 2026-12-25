@@ -1867,3 +1867,60 @@ hakios_backlight_start(void)
 		pthread_detach(thread);
 	}
 }
+
+/* ---- ccslider=1: Control Center's brightness slider comes up with touch turned off ---- */
+#include <objc/message.h>
+#include <objc/runtime.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/sysctl.h>
+
+static void (*cc_set_enabled)(id, SEL, BOOL);
+static void (*cc_moved)(id, SEL);
+
+static void
+cc_always_enabled(id view, SEL selector, BOOL wanted)
+{
+	(void)wanted;
+	cc_set_enabled(view, selector, 1);
+}
+
+static void
+cc_moved_to_window(id view, SEL selector)
+{
+	cc_moved(view, selector);
+	cc_set_enabled(view, sel_registerName("setUserInteractionEnabled:"), 1);
+}
+
+__attribute__((constructor))
+static void
+cc_start(void)
+{
+	static char arguments[2048];
+	size_t size = sizeof(arguments) - 1;
+	SEL enable = sel_registerName("setUserInteractionEnabled:"), moved = sel_registerName("didMoveToWindow");
+	Class slider;
+	Method a, b;
+	char line[96] = "!cc slider class not found";
+
+	if (getprogname() == NULL || strcmp(getprogname(), "SpringBoard") != 0 ||
+	    sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) != 0 || strstr(arguments, "ccslider=1") == NULL) {
+		return;
+	}
+	slider = objc_getClass("CCUIContinuousSliderView");
+	if (slider != NULL) {
+		a = class_getInstanceMethod(slider, enable);
+		b = class_getInstanceMethod(slider, moved);
+		cc_set_enabled = (void (*)(id, SEL, BOOL))method_getImplementation(a);
+		cc_moved = (void (*)(id, SEL))method_getImplementation(b);
+		/* on the slider class only, not on every UIView */
+		if (!class_addMethod(slider, enable, (IMP)cc_always_enabled, method_getTypeEncoding(a))) {
+			method_setImplementation(a, (IMP)cc_always_enabled);
+		}
+		if (!class_addMethod(slider, moved, (IMP)cc_moved_to_window, method_getTypeEncoding(b))) {
+			method_setImplementation(b, (IMP)cc_moved_to_window);
+		}
+		strcpy(line, "!cc slider touch forced on");
+	}
+	(void)sysctlbyname("kern.hakios.host_keep", NULL, NULL, line, strlen(line));
+}
