@@ -1809,3 +1809,61 @@ hakios_springboard_init(void)
 		unlock();
 	});
 }
+
+/* ---- the backlight: follow iOS's brightness setting (kern.hakios_backlight, boot-arg blctl=1) ------ */
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/sysctl.h>
+#include <unistd.h>
+
+static void
+hakios_backlight_say(const char *line)
+{
+	sysctlbyname("kern.hakios.say", NULL, NULL, (void *)line, strlen(line));
+}
+
+static void *
+hakios_backlight_thread(void *unused)
+{
+	(void)unused;
+	sleep(20);
+	void *services = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_NOW);
+	float (*get)(void) = services ? (float (*)(void))dlsym(services, "BKSDisplayBrightnessGetCurrent") : NULL;
+	int last = -1, said = 0;
+
+	if (get == NULL) {
+		hakios_backlight_say("!bl no BKSDisplayBrightnessGetCurrent");
+		return NULL;
+	}
+	for (;;) {
+		float now = get();
+		int value = now >= 0.0f && now <= 1.0f ? (int)(now * 1000.0f + 0.5f) : -1;
+
+		if (value >= 0 && value != last) {
+			int failed = sysctlbyname("kern.hakios_backlight", NULL, NULL, &value, sizeof(value));
+
+			if (said < 12) {
+				char line[64];
+
+				said++;
+				snprintf(line, sizeof(line), "!bl %d/1000%s", value, failed ? " REFUSED" : "");
+				hakios_backlight_say(line);
+			}
+			last = value;
+		}
+		usleep(100000);
+	}
+}
+
+__attribute__((constructor))
+static void
+hakios_backlight_start(void)
+{
+	pthread_t thread;
+
+	if (pthread_create(&thread, NULL, hakios_backlight_thread, NULL) == 0) {
+		pthread_detach(thread);
+	}
+}

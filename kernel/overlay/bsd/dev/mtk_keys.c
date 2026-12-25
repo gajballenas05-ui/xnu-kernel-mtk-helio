@@ -21,6 +21,7 @@
 #include <sys/hakios_input.h>
 #include "hakios_board.h"
 #include <sys/systm.h>
+#include <sys/sysctl.h>
 
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 
@@ -318,6 +319,68 @@ cpufreq_set(uint32_t how)
 	}
 }
 
+/*
+ * The panel's brightness: DCS 51 HH LL, sent by DSI0 in the vertical front porch without stopping the
+ * video (VM_CMD), as Android's driver left it set up. Nothing is written unless it still reads that way.
+ */
+#define DSI0_PHYS       ((vm_offset_t)0x14014000)
+#define DSI_START       0x000
+#define DSI_MODE_CTRL   0x014
+#define DSI_VM_CMD_CON  0x130
+#define DSI_VM_CMD_DATA 0x134
+
+static void
+dsi_set_backlight(uint32_t level)
+{
+	static vm_offset_t dsi;
+
+	if (!dsi) {
+		dsi = ml_io_map(DSI0_PHYS, 0x1000);
+	}
+	level = level < 13 ? 13 : level > 3332 ? 3332 : level;
+	uint32_t con = rd(dsi, DSI_VM_CMD_CON), was = rd(dsi, DSI_VM_CMD_DATA);
+
+	if (con != 0x00033923 || (was & 0xff) != 0x51 || !(rd(dsi, DSI_MODE_CTRL) & 3)) {
+		hakios_keep("blset: DSI is not as expected (CON %#x, data %#x); nothing written", con, was);
+		return;
+	}
+	wr(dsi, DSI_VM_CMD_DATA, 0x51 | (level >> 8) << 8 | (level & 0xff) << 16);
+	uint32_t start = rd(dsi, DSI_START);
+
+	wr(dsi, DSI_START, start & ~(1u << 16));
+	wr(dsi, DSI_START, start | (1u << 16));
+	static unsigned said;
+
+	if (said < 8) {
+		said++;
+		hakios_keep("blset: level %u sent (data was %#x)", level, was);
+	}
+}
+
+/* kern.hakios_backlight: iOS's brightness in thousandths, written by SpringBoard (src/inject_sb.c) */
+static int
+sysctl_hakios_backlight SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+	static int value = -1;
+	int asked = value;
+	int error = sysctl_handle_int(oidp, &asked, 0, req);
+	uint32_t blctl = 0;
+
+	if (error || !req->newptr) {
+		return error;
+	}
+	if (!PE_parse_boot_argn("blctl", &blctl, sizeof(blctl)) || !blctl || asked < 0 || asked > 1000) {
+		return EINVAL;
+	}
+	value = asked;
+	/* squared, so that the slider's lower half is not all glare; never quite black */
+	dsi_set_backlight(30 + (uint32_t)asked * (uint32_t)asked / 1000 * 3300 / 1000);
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, hakios_backlight, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
+    0, 0, sysctl_hakios_backlight, "I", "");
+
 struct key {
 	const char *name;
 	uint32_t button;                /* HAKIOS_BUTTON_* */
@@ -338,6 +401,32 @@ keys_thread(__unused void *parameter, __unused wait_result_t result)
 	PE_parse_boot_argn("volpmic", &volpmic, sizeof(volpmic));
 
 	PE_parse_boot_argn("keylog", &log, sizeof(log));
+	{
+		uint32_t blprobe = 0;
+
+		/* MT6768 disp_pwm0, from Android's device tree; this phone only, and nothing is written */
+		if (PE_parse_boot_argn("blprobe", &blprobe, sizeof(blprobe)) && blprobe) {
+			vm_offset_t pwm = ml_io_map(0x1100e000, 0x1000);
+
+			for (uint32_t at = 0; at < 0x40; at += 16) {
+				hakios_keep("blprobe: %02x: %08x %08x %08x %08x", at, rd(pwm, at), rd(pwm, at + 4),
+				    rd(pwm, at + 8), rd(pwm, at + 12));
+			}
+		}
+	}
+	{
+		uint32_t dsiprobe = 0;
+
+		/* DSI0, at the address Android names it by (14014000.dsi); nothing is written */
+		if (PE_parse_boot_argn("dsiprobe", &dsiprobe, sizeof(dsiprobe)) && dsiprobe) {
+			vm_offset_t dsi = ml_io_map(0x14014000, 0x1000);
+
+			for (uint32_t at = 0; at < 0x240; at += 16) {
+				hakios_keep("dsiprobe: %03x: %08x %08x %08x %08x", at, rd(dsi, at), rd(dsi, at + 4),
+				    rd(dsi, at + 8), rd(dsi, at + 12));
+			}
+		}
+	}
 	kpd = ml_io_map(KPD_PHYS, 0x1000);
 	pwrap = ml_io_map(PWRAP_PHYS, 0x1000);
 	printf("mtkkeys: the buttons are looked at every 20 ms; keypad %#x, PMIC status %s\n",
@@ -358,6 +447,13 @@ keys_thread(__unused void *parameter, __unused wait_result_t result)
 		bool now[3];
 
 		(void)pmic_read(MT6358_TOPSTATUS, &top);
+		if (tick == 1000) {
+			uint32_t blset = 0;
+
+			if (PE_parse_boot_argn("blset", &blset, sizeof(blset)) && blset) {
+				dsi_set_backlight(blset);
+			}
+		}
 		now[0] = volpmic ? !(top & HOMEKEY_DEB) : !(mem & (1u << 0));
 		now[1] = volpmic ? !(mem & (1u << 0)) : !(mem & (1u << 1));
 		now[2] = !(top & PWRKEY_DEB);
