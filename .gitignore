@@ -87,3 +87,4 @@ fw-*/
 *.apfs
 *.zst
 loader/nvt_fw.h
+loader/nvt_touchfw.h
