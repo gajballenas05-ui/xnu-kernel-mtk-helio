@@ -3489,7 +3489,18 @@ rails_off:
 #endif /* GPU_PROBE */
 
 #if CAM_PROBE
+#ifndef CAM_DEW
+#define CAM_DEW 0
+#endif
+#if CAM_DEW == 3
+#include "mtkcam_dewrx.h"
+#elif CAM_DEW == 2
+#include "mtkcam_dewsys.h"
+#elif CAM_DEW
+#include "mtkcam_dew.h"
+#else
 #include "mtkcam.h"
+#endif
 
 static const char cam_probe_flag[] = "HAKIOS:CAM-PROBE";
 #endif /* CAM_PROBE */

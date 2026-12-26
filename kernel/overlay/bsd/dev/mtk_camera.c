@@ -58,6 +58,15 @@ extern kern_return_t thread_terminate(thread_t thread);
 
 #define say(...) hakios_host_keep_add("mtkcam: " __VA_ARGS__)
 
+#if __has_include("mtk_camera_dew.h")
+#include "mtk_camera_dew.h"
+#else
+#define CAM_DEW 0
+#define CAM_SENSOR_ID 0x38e1
+#define CAM_EXPOSURE0 0x1c9a
+#define CAM_FRAME0 0x1c9e
+#endif
+
 #if MTKCAM_TABLES
 
 /* ---- the register windows: physical address -> the kernel's mapping ---- */
@@ -217,8 +226,13 @@ cam_rail(uint32_t reg, bool on)
 #define CAM_PIN_PDN             98
 #define CAM_PIN_RST             102
 #define CAM_PIN_MCLK            100
+#if CAM_DEW
+#define CAM_BB_SCL              103
+#define CAM_BB_SDA              104
+#else
 #define CAM_BB_SCL              105
 #define CAM_BB_SDA              106
+#endif
 
 struct cam_pin_state {
 	uint32_t pin, mode, dir, dout;
@@ -911,7 +925,7 @@ cam_rx_program(void)
 	if (cam_legacy & 2) {
 		wr32(CAM_SENINF_BASE + 0x3d3c, 0x101u);
 	}
-	if (cam_legacy & 4) {
+	if (CAM_DEW || (cam_legacy & 4)) {
 		/* CAMSV_1 +0x240/+0x244 as the idle CAMSV_0/2/3 have them (0x800080); the PD channel's table gave them 0x40004/0x20002 */
 		wr32(CAM_SV_BASE + 0x240, 0x00800080u);
 		wr32(CAM_SV_BASE + 0x244, 0x00800080u);
@@ -1083,9 +1097,13 @@ cam_second_started(void)
 #define CAM_RAW10_STRIDE 5100u          /* 4080 pixels, four in five bytes */
 #define CAM_GAIN_UNITY  0x100u          /* ASSUMPTION (8.8 fixed point, as Samsung S5K sensors use it): the 1x of register 0x0204. Run 510: the signal above black doubles with every doubling from 0x200 to 0x800 (no saturation). 16x = 0x1000 = CAM_GAIN_MAX fits Android's maxAnalogSensitivity 1600 (ISO 100 = 1x) */
 #define CAM_GAIN_MAX    0x1000u
+#if CAM_DEW
+#define CAM_FRAME_MIN   0x0c60u
+#else
 #define CAM_FRAME_MIN   0x0d9eu         /* the table's first frame length (0x0340); the table ends with 0x1c9e */
+#endif
 #define CAM_FRAME_MAX   0xfff0u
-#define CAM_EXP_MARGIN  8u              /* ASSUMPTION: exposure lines at most frame length minus this */
+#define CAM_EXP_MARGIN  (CAM_DEW ? 12u : 8u)              /* ASSUMPTION: exposure lines at most frame length minus this */
 
 static LCK_GRP_DECLARE(cam_lck_grp, "hakios-mtkcam");
 static LCK_MTX_DECLARE(cam_lock, &cam_lck_grp);
@@ -1103,7 +1121,7 @@ struct cam_askst {
 	uint32_t        exposure, gain, frame_lines;
 };
 static struct cam_askst cam_ask;
-static uint32_t cam_cur_exposure = 0x1c9a, cam_cur_gain = 0x800, cam_cur_frame = 0x1c9e;       /* what the table leaves in the sensor */
+static uint32_t cam_cur_exposure = CAM_EXPOSURE0, cam_cur_gain = 0x800, cam_cur_frame = CAM_FRAME0;       /* what the table leaves in the sensor */
 static uint8_t cam_chunk[CAM_RAW10_STRIDE * 8];
 
 static uint64_t
@@ -1146,6 +1164,168 @@ cam_enqueue(unsigned k)
 	dsb();
 }
 
+#if CAM_DEW
+/* ---- autofocus: a GT9764 voice coil at 0x0c on the sensor's bus, supplied by VCAMAF. Contrast only, centre of the frame ---- */
+#define AF_ADDR         0x0c
+#define AF_RAIL         0x1ad8
+#define AF_SKIP         2               /* frames passed over after a move */
+
+enum { AF_OFF, AF_COARSE, AF_FINE, AF_HOLD };
+static int af_state, af_pos, af_best_pos, af_end, af_step, af_skip, af_changed;
+static uint64_t af_best, af_ref;
+
+static bool
+af_write(uint8_t reg, uint8_t val)
+{
+	int ok;
+
+	cam_bb_start();
+	ok = cam_bb_write(AF_ADDR << 1);
+	ok &= cam_bb_write(reg);
+	ok &= cam_bb_write(val);
+	cam_bb_stop();
+	return ok != 0;
+}
+
+/* in steps of at most 64, so that the lens does not ring */
+static void
+af_move(int to)
+{
+	to = to < 0 ? 0 : to > 1023 ? 1023 : to;
+	while (af_pos != to) {
+		int d = to - af_pos;
+
+		af_pos += d > 64 ? 64 : d < -64 ? -64 : d;
+		af_write(0x03, (uint8_t)(af_pos >> 8));
+		af_write(0x04, (uint8_t)(af_pos & 0xff));
+		delay_for_interval(2, NSEC_PER_MSEC);
+	}
+	af_skip = AF_SKIP;
+}
+
+/* neighbouring greens in the middle of the frame: differences above the noise, against the brightness */
+static uint64_t
+af_sharpness(unsigned k)
+{
+	uint64_t diff = 0, sum = 1;
+
+	for (uint32_t y = 1152; y < 1920; y += 6) {
+		volatile uint8_t *p = (volatile uint8_t *)(cam_img(k) + (uint64_t)cam_pitch * y + 1360);
+
+		cam_inval(p, 1368);
+		for (uint32_t x = 0; x < 1360; x += 2) {
+			int a = p[x], b = p[x + 4], d = a > b ? a - b : b - a;
+
+			diff += d > 3 ? (uint32_t)(d - 3) : 0;
+			sum += a > 16 ? (uint32_t)(a - 16) : 0;
+		}
+	}
+	return diff * 100000u / sum;
+}
+
+static void
+af_scan(int from, int to, int step)
+{
+	af_move(from);
+	af_best_pos = from;
+	af_best = 0;
+	af_end = to > 1023 ? 1023 : to;
+	af_step = step;
+}
+
+static void
+af_start(void)
+{
+	uint32_t on = 1;
+
+	af_state = AF_OFF;
+	PE_parse_boot_argn("cam_af", &on, sizeof(on));
+	if (!on) {
+		return;
+	}
+	if (!cam_rail(AF_RAIL, true)) {
+		say("af: the focus motor's supply does not read back");
+		return;
+	}
+	delay_for_interval(12, NSEC_PER_MSEC);
+	if (!af_write(0x02, 0x00)) {
+		say("af: no answer at 0x0c: no autofocus");
+		cam_rail(AF_RAIL, false);
+		return;
+	}
+	delay_for_interval(2, NSEC_PER_MSEC);
+	af_pos = 0;
+	af_state = AF_COARSE;
+	af_scan(0, 1000, 100);
+	af_skip = 6;                    /* the exposure settles first */
+	say("af: on, scanning");
+}
+
+static void
+af_frame(unsigned k)
+{
+	uint64_t v;
+
+	if (af_state == AF_OFF) {
+		return;
+	}
+	if (af_skip) {
+		af_skip--;
+		return;
+	}
+	v = af_sharpness(k);
+	if (af_state == AF_HOLD) {
+		if (af_ref == 0) {
+			af_ref = v;
+		} else if (v < af_ref * 7 / 10 || v > af_ref * 15 / 10) {
+			if (++af_changed > 15) {
+				af_state = AF_COARSE;
+				af_scan(0, 1000, 100);
+			}
+		} else {
+			af_changed = 0;
+		}
+		return;
+	}
+	say("af: at %d sharpness %llu", af_pos, v);
+	if (v > af_best) {
+		af_best = v;
+		af_best_pos = af_pos;
+	}
+	if (af_pos + af_step <= af_end) {
+		af_move(af_pos + af_step);
+	} else if (af_state == AF_COARSE) {
+		af_state = AF_FINE;
+		af_scan(af_best_pos > 60 ? af_best_pos - 60 : 0, af_best_pos + 60, 30);
+	} else {
+		af_move(af_best_pos);
+		af_state = AF_HOLD;
+		af_ref = 0;
+		af_changed = 0;
+		say("af: held at %d", af_best_pos);
+	}
+}
+
+static void
+af_stop(void)
+{
+	if (af_state == AF_OFF) {
+		return;
+	}
+	af_move(0);
+	af_write(0x02, 0x01);
+	cam_rail(AF_RAIL, false);
+	af_state = AF_OFF;
+}
+#else
+static void af_start(void) {}
+static void af_frame(__unused unsigned k) {}
+static void af_stop(void) {}
+#endif
+
+/* the autofocus's entry is cam_af_frame */
+#define cam_af_frame af_frame
+
 /* the stream is on: finished frames go to "ready", the ones read go back to the DMA's queue, until nobody reads */
 static void
 cam_serve_loop(void)
@@ -1161,14 +1341,16 @@ cam_serve_loop(void)
 	for (unsigned k = 0; k < CAM_NBUF_MAX; k++) {
 		cam_slot[k].state = SLOT_FILL;
 	}
-	cam_cur_exposure = 0x1c9a;
+	cam_cur_exposure = CAM_EXPOSURE0;
 	cam_cur_gain = 0x800;
-	cam_cur_frame = 0x1c9e;
+	cam_cur_frame = CAM_FRAME0;
 	lck_mtx_unlock(&cam_lock);
 	say("serving: the stream is on");
+	af_start();
 	for (;;) {
 		bool stop;
 		struct cam_askst ask;
+		int fresh = -1;
 
 		lck_mtx_lock(&cam_lock);
 		stop = cam_dev_opens == 0 || (cam_ms() - cam_last_read_ms > CAM_IDLE_MS && !cam_dev_reading);
@@ -1195,6 +1377,7 @@ cam_serve_loop(void)
 				if (cam_seq <= 3) {
 					say("serving: frame %llu whole at %llu ms (a line is about %llu ns)", cam_seq, cam_ms() - t0, cam_line_ns);
 				}
+				fresh = (int)k;
 				wakeup(&cam_seq);
 			}
 		}
@@ -1232,6 +1415,9 @@ cam_serve_loop(void)
 		ask = cam_ask;
 		cam_ask.pending = false;
 		lck_mtx_unlock(&cam_lock);
+		if (fresh >= 0) {
+			cam_af_frame((unsigned)fresh);
+		}
 		if (ask.pending) {
 			uint32_t frame = ask.frame_lines ? ask.frame_lines : cam_cur_frame;
 
@@ -1268,6 +1454,7 @@ cam_serve_loop(void)
 		}
 		delay_for_interval(2, NSEC_PER_MSEC);
 	}
+	af_stop();
 	lck_mtx_lock(&cam_lock);
 	cam_streaming = false;
 	lck_mtx_unlock(&cam_lock);
@@ -1494,7 +1681,13 @@ static const struct cdevsw camdev_cdevsw = {
 static void
 cam_capture(void)
 {
-	struct cam_pin_state avdd, pdn, rst, mclk, scl, sda;
+	struct cam_pin_state rst, mclk, scl, sda;
+#if CAM_DEW
+	bool have_a = false;
+	uint16_t e3 = 0, asel = 0;
+#else
+	struct cam_pin_state avdd, pdn;
+#endif
 	struct cam_sysst st;
 	uint16_t hwcid = 0, e1 = 0, e2 = 0, vosel_before = 0, vosel = 0;
 	uint32_t cfg1_before;
@@ -1514,6 +1707,12 @@ cam_capture(void)
 	}
 	say("PMIC %#x; rails off; VCAMD's voltage register %#x", hwcid, vosel_before);
 
+#if CAM_DEW
+	if (!pwrap_read(0x1c88, &e3) || (e3 & 1u) || !pwrap_read(0x1e0c, &asel) || asel != 0x0a00) {
+		say("the analog supply is on, unreadable or not set to 2.8 V (%#x, %#x): stopping", e3, asel);
+		return;
+	}
+#endif
 	say("stage 1: the camera subsystem");
 	up = cam_sys_up(&st);
 	if (!up || cam_bad_pa) {
@@ -1524,8 +1723,10 @@ cam_capture(void)
 		return;
 	}
 
+#if !CAM_DEW
 	cam_pin_save(&avdd, CAM_PIN_AVDD);
 	cam_pin_save(&pdn, CAM_PIN_PDN);
+#endif
 	cam_pin_save(&rst, CAM_PIN_RST);
 	cam_pin_save(&mclk, CAM_PIN_MCLK);
 	cam_pin_save(&scl, CAM_BB_SCL);
@@ -1534,8 +1735,10 @@ cam_capture(void)
 
 	say("stage 2: pins quiet (reset, power-down, analog supply low; MCLK a plain pin), camtg_sel and camtg1_sel open");
 	cam_pin_out(CAM_PIN_RST, 0);
+#if !CAM_DEW
 	cam_pin_out(CAM_PIN_PDN, 0);
 	cam_pin_out(CAM_PIN_AVDD, 0);
+#endif
 	cam_pin_mode(CAM_PIN_MCLK, 0);
 	cam_pin_out(CAM_PIN_MCLK, 0);
 	delay(1000);
@@ -1563,9 +1766,19 @@ cam_capture(void)
 		goto down;
 	}
 	delay(1500);
+#if CAM_DEW
+	have_a = cam_rail(0x1c88, true);
+	if (!have_a) {
+		say("the analog supply does not read back: stopping");
+		goto down;
+	}
+	delay(3000);
+	say("analog supply (VCAMA2) on; reset GPIO102 high");
+#else
 	cam_pin_out(CAM_PIN_AVDD, 1);
 	delay(1000);
 	say("analog supply GPIO23 high (reads %d); reset GPIO102 high", cam_pin_read(CAM_PIN_AVDD));
+#endif
 	cam_pin_out(CAM_PIN_RST, 1);
 	delay(1000);
 	say("  reset reads %d; MCLK: GPIO100 to function 1", cam_pin_read(CAM_PIN_RST));
@@ -1585,8 +1798,8 @@ cam_capture(void)
 		say("the sensor did not answer (acknowledges missed: %#x, %#x): stopping", m1, m2);
 		goto bus;
 	}
-	say("sensor ID %#x%s", ((uint32_t)hi << 8) | lo, ((hi << 8) | lo) == 0x38e1 ? " = S5K JN1" : " (NOT 0x38e1): stopping");
-	if (((hi << 8) | lo) != 0x38e1) {
+	say("sensor ID %#x%s", ((uint32_t)hi << 8) | lo, ((hi << 8) | lo) == CAM_SENSOR_ID ? " = expected" : " (not the expected one): stopping");
+	if (((hi << 8) | lo) != CAM_SENSOR_ID) {
 		goto bus;
 	}
 
@@ -1725,7 +1938,13 @@ down:
 	cam_pin_mode(CAM_PIN_MCLK, 0);
 	cam_pin_out(CAM_PIN_RST, 0);
 	delay(500);
+#if CAM_DEW
+	if (have_a) {
+		say("  VCAMA2 off: %s", cam_rail(0x1c88, false) ? "ok" : "NO");
+	}
+#else
 	cam_pin_out(CAM_PIN_AVDD, 0);
+#endif
 	delay(500);
 	if (have_d) {
 		say("  VCAMD off: %s", cam_rail(CAM_VCAMD_EN, false) ? "ok" : "NO");
@@ -1742,8 +1961,10 @@ down:
 	}
 	cam_pin_restore(&mclk);
 	cam_pin_restore(&rst);
+#if !CAM_DEW
 	cam_pin_restore(&pdn);
 	cam_pin_restore(&avdd);
+#endif
 	dsb();
 	say("pins and clocks put back; CLK_CFG_1 %#x", rd32(TOPCKGEN_BASE + CAM_CFG1));
 	cam_sys_down(&st);
@@ -1871,7 +2092,7 @@ mtk_camera_init(void)
 	if (!PE_parse_boot_argn("mtkcam", &level, sizeof(level)) || level < 1) {
 		return;
 	}
-	if (!hakios_board_wants(HAKIOS_HAS_CAMERA_S5KJN1, "mtkcam=1")) {
+	if (!CAM_DEW && !hakios_board_wants(HAKIOS_HAS_CAMERA_S5KJN1, "mtkcam=1")) {
 		return;
 	}
 	cam_level = level;
