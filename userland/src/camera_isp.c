@@ -349,9 +349,20 @@ isp_render_nv12(const struct isp *isp, const struct hakios_camera_frame *f, cons
 	for (uint32_t row = first_row & ~1u; row < end_row && row < height; row += 2) {
 		bool second = row + 1 < height;
 
-		render_line(isp, f, raw, width, height, row, line[0]);
-		render_line(isp, f, raw, width, height, second ? row + 1 : row, line[1]);
-		nv12_pair(line[0], line[1], width, y + (size_t)row * y_stride, second ? y + (size_t)(row + 1) * y_stride : NULL,
+		bool halved = width >= 1000 && !(width & 3);    /* a big preview: a quarter of the pixels, each shown as 2x2 */
+
+		if (halved) {
+			render_line(isp, f, raw, width / 2, height / 2, row / 2, line[1]);
+			for (uint32_t x = 0; x < width / 2; x++) {
+				for (int i = 0; i < 6; i++) {
+					line[0][6 * x + i] = line[1][3 * x + i % 3];
+				}
+			}
+		} else {
+			render_line(isp, f, raw, width, height, row, line[0]);
+			render_line(isp, f, raw, width, height, second ? row + 1 : row, line[1]);
+		}
+		nv12_pair(line[0], halved ? line[0] : line[1], width, y + (size_t)row * y_stride, second ? y + (size_t)(row + 1) * y_stride : NULL,
 		    uv + (size_t)(row / 2) * uv_stride, video_range);
 	}
 }

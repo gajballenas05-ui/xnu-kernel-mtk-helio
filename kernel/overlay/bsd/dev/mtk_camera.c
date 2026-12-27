@@ -1370,6 +1370,10 @@ cam_serve_loop(void)
 
 					absolutetime_to_nanoseconds(now - last_time, &ns);
 					cam_line_ns = ns / cam_cur_frame;
+#if CAM_DEW
+					/* known, not measured: 5888 pixel clocks at 560 MHz. A missed frame doubles the measurement */
+					cam_line_ns = 10514;
+#endif
 				}
 				last_time = now;
 				cam_last_frame_ms = cam_ms();
@@ -1555,9 +1559,25 @@ camdev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 	bzero(&f, sizeof(f));
 	memcpy(f.magic, HAKIOS_CAMERA_MAGIC, 8);
 	f.header_bytes = sizeof(f);
-	f.width = 4080;
-	f.height = cam_dma_lines & ~1u;         /* (even: whole Bayer cells) */
-	f.stride = CAM_RAW10_STRIDE;
+	uint32_t cam_half = 0, fps = 30;
+
+#if CAM_DEW
+	cam_half = 1;
+	{
+		uint32_t full = 0;
+
+		if (PE_parse_boot_argn("cam_full", &full, sizeof(full)) && full) {
+			cam_half = 0;
+		}
+	}
+	PE_parse_boot_argn("cam_fps", &fps, sizeof(fps));
+#endif
+	if (cam_pitch != 4080u) {
+		cam_half = 0;
+	}
+	f.width = cam_half ? 2040 : 4080;
+	f.height = cam_half ? (cam_dma_lines / 2) & ~1u : cam_dma_lines & ~1u;         /* (even: whole Bayer cells) */
+	f.stride = cam_half ? 2550u : CAM_RAW10_STRIDE;
 	f.format = 1;
 	f.bayer = CAM_BAYER;
 	f.black = CAM_BLACK10;
@@ -1571,6 +1591,16 @@ camdev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 	f.frame_lines = cam_slot[b].frame_lines;
 	f.frame_lines_min = CAM_FRAME_MIN;
 	f.frame_lines_max = CAM_FRAME_MAX;
+#if CAM_DEW
+	/* a longer frame is a slower preview: the exposure stops there and the gain does the rest (cam_fps=0: no limit) */
+	if (fps != 0 && f.line_ns != 0) {
+		uint32_t lines = 1000000000u / (fps * f.line_ns);
+
+		f.frame_lines_max = lines > CAM_FRAME_MIN ? MIN(lines, (uint32_t)CAM_FRAME_MAX) : CAM_FRAME_MIN;
+	}
+#else
+	(void)fps;
+#endif
 	f.margin = CAM_EXP_MARGIN;
 	f.sensor = 1;
 	lck_mtx_unlock(&cam_lock);
@@ -1583,7 +1613,39 @@ camdev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		uint64_t t0 = mach_absolute_time(), t1;
 
 		cam_inval(src, (uint64_t)cam_pitch * cam_dma_lines);
-		for (uint32_t y = 0; y < (cam_dma_lines & ~1u) && error == 0 && uio_resid(uio) > 0; y += 8) {
+		/* half size: each pixel the sum of four of its colour (a 4x4 block is one 2x2 cell), which is a 10-bit value */
+		for (uint32_t y = 0; cam_half && y < f.height && error == 0 && uio_resid(uio) > 0; y += 8) {
+			uint32_t n = MIN(8u, f.height - y);
+
+			for (uint32_t l = 0; l < n; l++) {
+				uint32_t sy = ((y + l) / 2) * 4 + ((y + l) & 1);
+				volatile uint64_t *a = (volatile uint64_t *)(src + (uint64_t)sy * cam_pitch);
+				volatile uint64_t *c = (volatile uint64_t *)(src + (uint64_t)(sy + 2) * cam_pitch);
+				uint8_t *d = cam_chunk + l * f.stride;
+
+				for (uint32_t i = 0; i < 510; i++) {
+					uint64_t v = a[i], w = c[i];
+					/* bytes 0,1,4,5 plus the bytes two further on, both lines, in 16-bit lanes */
+					uint64_t even = 0x000000ff000000ffull, sum0, sum1;
+					uint32_t p0, p1, p2, p3;
+
+					sum0 = (v & even) + ((v >> 16) & even) + (w & even) + ((w >> 16) & even);
+					sum1 = ((v >> 8) & even) + ((v >> 24) & even) + ((w >> 8) & even) + ((w >> 24) & even);
+					p0 = (uint32_t)sum0 & 0x3ff;
+					p1 = (uint32_t)sum1 & 0x3ff;
+					p2 = (uint32_t)(sum0 >> 32) & 0x3ff;
+					p3 = (uint32_t)(sum1 >> 32) & 0x3ff;
+					d[0] = (uint8_t)(p0 >> 2);
+					d[1] = (uint8_t)(p1 >> 2);
+					d[2] = (uint8_t)(p2 >> 2);
+					d[3] = (uint8_t)(p3 >> 2);
+					d[4] = (uint8_t)((p0 & 3) | ((p1 & 3) << 2) | ((p2 & 3) << 4) | ((p3 & 3) << 6));
+					d += 5;
+				}
+			}
+			error = uiomove((caddr_t)cam_chunk, (int)MIN((user_ssize_t)(n * f.stride), uio_resid(uio)), uio);
+		}
+		for (uint32_t y = 0; !cam_half && y < (cam_dma_lines & ~1u) && error == 0 && uio_resid(uio) > 0; y += 8) {
 			uint32_t n = MIN(8u, (cam_dma_lines & ~1u) - y);
 
 			for (uint32_t l = 0; l < n; l++) {
@@ -1658,6 +1720,29 @@ camdev_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		cam_ask.exposure = c.a;
 		cam_ask.gain = c.b;
 		cam_ask.frame_lines = c.c;
+#if CAM_DEW
+		{
+			/* the cap, enforced: the system asks for long exposures whatever the header says (cam_fps=0: no cap) */
+			uint32_t fps = 30;
+
+			PE_parse_boot_argn("cam_fps", &fps, sizeof(fps));
+			if (fps != 0 && cam_line_ns != 0) {
+				uint32_t cap = 1000000000u / (fps * (uint32_t)cam_line_ns), most;
+
+				cap = cap > CAM_FRAME_MIN ? MIN(cap, (uint32_t)CAM_FRAME_MAX) : CAM_FRAME_MIN;
+				most = cap - CAM_EXP_MARGIN;
+				if (cam_ask.exposure > most) {
+					uint64_t gain = (uint64_t)cam_ask.gain * cam_ask.exposure / most;
+
+					cam_ask.gain = gain > CAM_GAIN_MAX ? CAM_GAIN_MAX : (uint32_t)gain;
+					cam_ask.exposure = most;
+				}
+				if (cam_ask.frame_lines > cap) {
+					cam_ask.frame_lines = cap;
+				}
+			}
+		}
+#endif
 		cam_ask.pending = true;
 		lck_mtx_unlock(&cam_lock);
 		return 0;

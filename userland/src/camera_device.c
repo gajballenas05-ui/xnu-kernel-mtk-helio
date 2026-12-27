@@ -1407,7 +1407,7 @@ worker(void *context)
 		for (int i = 0; i < OUTPUTS; i++) {
 			struct output *out = &s->out[i];
 
-			if (out->handler != NULL && out->config != NULL && (out->enabled || (i == 0 && s->delivering))) {
+			if (i != 2 && out->handler != NULL && out->config != NULL && (out->enabled || (i == 0 && s->delivering))) {
 				deliver(s, out, &isp, f, raw);
 			}
 		}
